@@ -6,9 +6,9 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from trips.coordinates import parse_coordinates
 from trips.models import Station
-from trips.station_geocoding import name_match_evidence, station_name_key
+from trips.services.coordinates import parse_coordinates
+from trips.services.station_geocoding import name_match_evidence, station_name_key
 
 
 def _address_key(address):

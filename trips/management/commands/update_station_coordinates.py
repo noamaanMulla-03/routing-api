@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand, CommandError
 
-from trips.coordinates import parse_coordinates
 from trips.models import Station
+from trips.services.coordinates import parse_coordinates
 
 
 class Command(BaseCommand):

@@ -1,5 +1,4 @@
 import json
-import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -8,7 +7,7 @@ from django.db import transaction
 
 from trips.models import Station
 from trips.services.coordinates import parse_coordinates
-from trips.services.station_geocoding import name_match_evidence, station_name_key
+from trips.services.station_geocoding import matches_street_address, name_match_evidence, station_name_key
 
 
 def _address_key(address):
@@ -21,21 +20,6 @@ def _result_key(result):
     if isinstance(result, dict) and isinstance(result.get("query"), dict):
         return _address_key(result["query"].get("text"))
     return ""
-
-
-def _precise_match(station, result):
-    # The export uses a leading street number for ordinary street addresses.
-    number = re.match(r"^([0-9]+[a-zA-Z]?)\s+", station.address)
-    rank = result.get("rank")
-    return (
-        number is not None
-        and result.get("country_code") == "us"
-        and str(result.get("state_code", "")).upper() == station.state
-        and result.get("result_type") in ("building", "amenity")
-        and str(result.get("housenumber", "")).casefold() == number[1].casefold()
-        and isinstance(rank, dict)
-        and rank.get("match_type") == "full_match"
-    )
 
 
 def _read_json(path):
@@ -128,7 +112,7 @@ class Command(BaseCommand):
                 continue
 
             if strategy == "street_address":
-                evidence = "street address" if _precise_match(station, result) else None
+                evidence = "street address" if matches_street_address(station, result) else None
             else:
                 evidence = name_match_evidence(station, result, same_name_in_city=city_names[_name_and_city(station)])
             if evidence is None:
@@ -184,7 +168,7 @@ class Command(BaseCommand):
             if station.match_status == Station.MatchStatus.CONFIRMED:
                 skipped["station already confirmed"] += 1
                 continue
-            if not _precise_match(station, result):
+            if not matches_street_address(station, result):
                 skipped["no precise street address match"] += 1
                 continue
             try:

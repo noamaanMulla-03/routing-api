@@ -19,3 +19,20 @@ class Station(models.Model):
     match_status = models.CharField(
         max_length=16, choices=MatchStatus, default=MatchStatus.UNRESOLVED
     )
+
+
+class CensusPlace(models.Model):
+    geoid = models.CharField(max_length=16, primary_key=True)
+    state = models.CharField(max_length=2)
+    name = models.CharField(max_length=160)
+    name_key = models.CharField(max_length=160)
+    latitude = models.FloatField()
+    longitude = models.FloatField()
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "name_key"], name="census_place_lookup")]
+
+
+class USStateBoundary(models.Model):
+    state = models.CharField(max_length=2, primary_key=True)
+    geometry = models.JSONField()

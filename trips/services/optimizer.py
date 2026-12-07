@@ -3,6 +3,9 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from itertools import accumulate
+
+from trips.services.coordinates import METRES_PER_MILE
 
 
 MILES_PER_GALLON = Decimal("10")
@@ -54,60 +57,82 @@ def plan_fuel_purchases(
     stations: Iterable[StationCandidate],
 ) -> FuelPlan:
     """Plan purchases from a full tank along a route with fixed mile markers."""
-    distance = _nonnegative_decimal(distance_miles, "Trip distance")
+    return _plan_purchases(
+        distance_miles,
+        ((station.station_id, station.distance_from_start_miles, station.price_per_gallon) for station in stations),
+        Decimal(1),
+    )
+
+
+def plan_fuel_purchases_on_legs(
+    leg_metres: tuple[Decimal, ...], stations: Iterable[tuple[str, Decimal]],
+) -> FuelPlan:
+    """Recalculate purchases using exact provider distances between routed stops."""
+    return _plan_purchases(
+        sum(leg_metres, Decimal(0)),
+        ((station_id, position, price) for (station_id, price), position in
+         zip(stations, accumulate(leg_metres[:-1]), strict=True)),
+        METRES_PER_MILE,
+    )
+
+
+def _plan_purchases(distance, stations, units_per_mile: Decimal) -> FuelPlan:
+    distance = _nonnegative_decimal(distance, "Trip distance")
     candidates = []
     distance_scale = min(0, distance.as_tuple().exponent)
     price_precision = 0
-    for station in stations:
-        mile = _nonnegative_decimal(station.distance_from_start_miles, "Station distance")
-        price = _nonnegative_decimal(station.price_per_gallon, "Fuel price")
-        if mile > distance:
+    for station_id, position, price in stations:
+        position = _nonnegative_decimal(position, "Station distance")
+        price = _nonnegative_decimal(price, "Fuel price")
+        if position > distance:
             raise ValueError("Station distance must be within the trip.")
         if not price:
             raise ValueError("Fuel price must be positive.")
-        candidates.append(StationCandidate(station.station_id, mile, price))
-        distance_scale = min(distance_scale, mile.as_tuple().exponent)
+        candidates.append((station_id, position, price))
+        distance_scale = min(distance_scale, position.as_tuple().exponent)
         price_precision = max(price_precision, len(price.as_tuple().digits), price.adjusted() + 1)
-    candidates.sort(key=lambda station: station.distance_from_start_miles)
+    candidates.sort(key=lambda station: station[1])
 
-    # Keep enough digits for the full-tank limit, even just below a mile boundary.
-    distance_precision = max(distance.adjusted(), MAX_RANGE_MILES.adjusted()) + 2 - distance_scale
+    full_range = MAX_RANGE_MILES * units_per_mile
+    distance_scale = min(distance_scale, full_range.as_tuple().exponent)
+    distance_precision = max(distance.adjusted(), full_range.adjusted()) + 2 - distance_scale
     with localcontext() as context:
         context.prec = max(context.prec, distance_precision + price_precision + 2)
-        return _plan_along_route(distance, candidates)
+        return _plan_along_route(distance, candidates, units_per_mile, full_range)
 
 
-def _plan_along_route(distance: Decimal, candidates: list[StationCandidate]) -> FuelPlan:
-    # Track how far the vehicle can get on its current fuel in route miles.
-    reachable_mile = MAX_RANGE_MILES
+def _plan_along_route(distance, candidates, units_per_mile, full_range) -> FuelPlan:
+    units_per_gallon = units_per_mile * MILES_PER_GALLON
+    # Track the farthest position the vehicle can reach with its current fuel.
+    reachable = full_range
     purchases = []
-    for index, station in enumerate(candidates):
-        mile = station.distance_from_start_miles
-        if mile > reachable_mile:
+    for index, (station_id, position, price) in enumerate(candidates):
+        if position > reachable:
             raise NoFeasibleFuelPlan("The next station is beyond the vehicle's remaining range.")
 
         # The finish acts as a zero-price point at the end of the route.
-        target_mile = min(mile + MAX_RANGE_MILES, distance)
+        target = min(position + full_range, distance)
         for next_index in range(index + 1, len(candidates)):
-            later = candidates[next_index]
-            if later.distance_from_start_miles > target_mile:
+            _, later_position, later_price = candidates[next_index]
+            if later_position > target:
                 break
-            if later.price_per_gallon < station.price_per_gallon:
-                target_mile = later.distance_from_start_miles
+            if later_price < price:
+                target = later_position
                 break
 
-        if target_mile > reachable_mile:
-            gallons = (target_mile - reachable_mile) / MILES_PER_GALLON
-            cost = (gallons * station.price_per_gallon).quantize(CENT, rounding=ROUND_HALF_UP)
-            purchases.append(FuelStop(station.station_id, mile, station.price_per_gallon, gallons, cost))
-            reachable_mile = target_mile
+        if target > reachable:
+            amount = target - reachable
+            gallons = amount / units_per_gallon
+            cost = (amount * price / units_per_gallon).quantize(CENT, rounding=ROUND_HALF_UP)
+            purchases.append(FuelStop(station_id, position / units_per_mile, price, gallons, cost))
+            reachable = target
 
-    if distance > reachable_mile:
+    if distance > reachable:
         raise NoFeasibleFuelPlan("The finish is beyond the vehicle's remaining range.")
 
     return FuelPlan(
-        fuel_consumed_gallons=distance / MILES_PER_GALLON,
+        fuel_consumed_gallons=distance / units_per_gallon,
         fuel_stops=tuple(purchases),
         total_fuel_cost_usd=sum((stop.cost_usd for stop in purchases), Decimal("0.00")),
-        ending_fuel_gallons=(reachable_mile - distance) / MILES_PER_GALLON,
+        ending_fuel_gallons=(reachable - distance) / units_per_gallon,
     )

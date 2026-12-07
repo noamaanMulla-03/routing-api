@@ -10,10 +10,20 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+from os import environ
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+ORS_API_KEY = environ.get("ORS_API_KEY", "")
+ORS_BASE_URL = environ.get("ORS_BASE_URL", "https://api.heigit.org/openrouteservice")
+ORS_REQUEST_TIMEOUT_SECONDS = 20
+ORS_CALL_TIMEOUT_SECONDS = 8
+ORS_MAX_WAYPOINTS = 50
+ORS_MAX_DISTANCE_METRES = 6_000_000
+ORS_STATION_SNAP_METRES = 250
+STATION_CORRIDOR_MILES = 1
 
 
 # Quick-start development settings - unsuitable for production

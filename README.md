@@ -1,6 +1,6 @@
 # Fuel route planner
 
-The Django project currently imports the US station price catalog into SQLite.
+Plan a US driving route and estimate where to buy fuel and how much to spend. Django uses the imported station catalog in SQLite and openrouteservice for driving directions.
 
 ```bash
 python3 -m venv .venv
@@ -61,3 +61,63 @@ python manage.py import_station_coordinates data/geoapify-remaining
 ```
 
 Street queries require a full U.S. building or amenity match with the same state and house number. The manifest links station-name queries to OPIS IDs. Name matches also require the same city and either the store number or a matching road that identifies one station in that city. Ambiguous and previously confirmed stations are skipped. Use the single command for pins that need manual review.
+
+## Run the trip planner
+
+Import the [Census Gazetteer places](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html) and [US state boundaries](https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html) once. The endpoint uses these files to look up city names and validate coordinates locally.
+
+```bash
+mkdir -p data
+curl -fL 'https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/2026_Gaz_place_national.zip' -o data/us-places.zip
+curl -fL 'https://www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_state_500k.zip' -o data/us-state-boundaries.zip
+python manage.py import_places data/us-places.zip data/us-state-boundaries.zip
+```
+
+Copy `.env.example` to `.env` and set `ORS_API_KEY` to the key from your [HeiGIT dashboard](https://account.heigit.org/manage/key). Load the file in the same shell that starts Django.
+
+```bash
+source .env
+python manage.py runserver
+```
+
+In Postman, send `POST http://127.0.0.1:8000/api/v1/trips/plan` with `Content-Type: application/json` and this request body.
+
+```json
+{
+  "start": {"city": "Dallas", "state": "TX"},
+  "finish": {"city": "Austin", "state": "TX"}
+}
+```
+
+Either endpoint can also be supplied as `{"lat": 32.7767, "lon": -96.7970}`. The response `map` is a GeoJSON FeatureCollection containing the route and the fuel purchase pins. Save that object as a `.geojson` file to open it in a map viewer such as QGIS. The JSON also reports driving distance, gallons consumed, fuel purchases, and total cost in USD. Retain the response attribution when displaying the map.
+
+The `X-Directions-Calls` response header shows how many provider requests were used. Identical locations use zero calls. Trips within the starting tank’s range use one call. Trips with fuel stops use a second call to verify the driving legs, with one additional call available for a repair.
+
+The planner uses confirmed station pins within one mile of the base route and recalculates purchases from the verified driving legs. The local assessment snapshot has confirmed pins for 4,215 of 6,626 US stations (63.6%). Gaps in coverage and different base routes can change which stops are available. A trip with no feasible verified plan returns `NO_VERIFIED_FUEL_PLAN`. Restart Django after updating station coordinates or Census boundaries to refresh its spatial indexes.
+
+`python manage.py test` runs without a routing key. The integration fixtures cover zero through three provider calls, the 1,005-mile reference trip, failed verification, and provider errors.
+
+## Code walkthrough
+
+| Where | Responsibility |
+| --- | --- |
+| [`trips/views.py`](trips/views.py) | `TripPlanView` validates the JSON request and formats the response, including GeoJSON and errors. |
+| [`locations.py`](trips/services/locations.py) | Resolves city and state from SQLite or checks a coordinate against the Census state boundaries. |
+| [`directions.py`](trips/services/directions.py) | Sends requests to openrouteservice and checks the geometry, distances, and waypoint order in the response. |
+| [`trip_planner.py`](trips/services/trip_planner.py) | Manages the directions call budget, selects stops, verifies station access, and tries one repair if verification fails. |
+| [`station_matching.py`](trips/services/station_matching.py) | Uses a spatial index of confirmed stations to find nearby pins. It projects each pin onto the route and measures mileage from the start along the route. |
+| [`optimizer.py`](trips/services/optimizer.py) | Calculates purchases for a fixed route using Decimal arithmetic. It runs on provisional mile markers and again on verified driving legs. |
+| [`station_geocoding.py`](trips/services/station_geocoding.py) | Checks street-address and branch matches during the Geoapify import. The command handles reading the files, reporting, and saving the matches. |
+
+The optimizer tracks the farthest point the vehicle can reach with its fuel on board. It buys enough to reach the first cheaper stop within range, or enough to reach the finish or fill the tank if there is no reachable cheaper stop. Verification uses the provider’s distances in metres for range checks. Each purchase is rounded to cents before the displayed costs are summed.
+
+Station and Census imports run separately from trip requests. A fresh fuel-price import provides prices and addresses. Confirmed coordinates come from the separate coordinate import or reviewed overrides. Longer trips depend on that coverage, so the local SQLite catalog can produce results that a fresh price-only import cannot.
+
+Request errors use an `error` object with a `code` and `message`.
+
+| HTTP status | When it occurs |
+| --- | --- |
+| `400` | The JSON or either location is invalid. |
+| `422` | There is no road route, no verified fuel plan, or the request exceeds a provider limit. |
+| `502` | The provider returns inconsistent distances, geometry, or waypoints. |
+| `503` | The routing service or the local location reference data is unavailable. |
